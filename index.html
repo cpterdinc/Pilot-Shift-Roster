@@ -188,6 +188,7 @@
             }
         }
     </style>
+    <script defer src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 </head>
 <body class="min-h-screen flex flex-col">
 
@@ -239,9 +240,9 @@
                     <i class="fa-solid fa-file-pdf text-rose-300"></i>
                     <span>PDF Yazdır</span>
                 </button>
-                <button onclick="exportToCSV()" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition flex items-center gap-2">
+                <button id="excelExportBtn" onclick="exportToExcel()" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition flex items-center gap-2">
                     <i class="fa-solid fa-file-excel"></i>
-                    <span>Excel (CSV)</span>
+                    <span>Excel İndir</span>
                 </button>
                 <button id="toggleEditBtn" onclick="toggleEditMode()" class="px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-900/80 hover:bg-slate-800 text-slate-100 border border-slate-600 transition flex items-center gap-1.5">
                     <i class="fa-solid fa-pen-ruler text-sky-400"></i>
@@ -409,8 +410,8 @@
                         <button onclick="stepCalendarMonth(1)" class="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 transition" title="Sonraki Ay">
                             <i class="fa-solid fa-chevron-right text-xs"></i>
                         </button>
-                        <button onclick="jumpCalendarToToday()" class="ml-1 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#1E3A8A] border border-blue-200 text-xs font-bold transition">
-                            Bugün (02.12.2026)
+                        <button id="todayButton" onclick="jumpCalendarToToday()" class="ml-1 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#1E3A8A] border border-blue-200 text-xs font-bold transition">
+                            Bugün
                         </button>
                     </div>
 
@@ -702,7 +703,7 @@
             selectedStatus: 'ALL',
             selectedMonth: 'ALL',
             calendarMonthKey: '2026-12',
-            selectedDateIso: '2026-12-02',
+            selectedDateIso: '',
             editMode: false,
             workloadChartInstance: null
         };
@@ -734,6 +735,10 @@
         function initApp() {
             loadScheduleData();
             buildDateMetaCache();
+            const today = getLocalTodayIso();
+            const initialDate = dateMetaCache.find(date => date.iso === today) ?? dateMetaCache[0];
+            appState.selectedDateIso = initialDate.iso;
+            appState.calendarMonthKey = initialDate.monthKey;
             populateCaptainDropdowns();
             document.getElementById('monthFilter').value = appState.selectedMonth;
             updateFilterUI();
@@ -1044,11 +1049,25 @@
             renderMonthlyCalendarView();
         }
 
+        function getLocalTodayIso() {
+            const now = new Date();
+            const month = String(now.getMonth() + 1).padStart(2, '0');
+            const day = String(now.getDate()).padStart(2, '0');
+            return [now.getFullYear(), month, day].join('-');
+        }
+
         function jumpCalendarToToday() {
-            appState.calendarMonthKey = '2026-12';
-            appState.selectedMonth = '2026-12';
-            appState.selectedDateIso = '2026-12-02';
-            document.getElementById('monthFilter').value = '2026-12';
+            const today = getLocalTodayIso();
+            const date = dateMetaCache.find(entry => entry.iso === today);
+            if (!date) {
+                renderMonthlyCalendarView();
+                showToast('Bugünün tarihi vardiya çizelgesinin dışında.');
+                return;
+            }
+            appState.calendarMonthKey = date.monthKey;
+            appState.selectedMonth = date.monthKey;
+            appState.selectedDateIso = date.iso;
+            document.getElementById('monthFilter').value = date.monthKey;
             renderMonthlyCalendarView();
         }
 
@@ -1088,6 +1107,9 @@
         }
 
         function renderMonthlyCalendarView() {
+            const today = getLocalTodayIso();
+            const displayDate = today.split('-').reverse().join('.');
+            document.getElementById('todayButton').textContent = 'Bugün (' + displayDate + ')';
             const monthKey = appState.calendarMonthKey;
             const monthDates = dateMetaCache.filter(d => d.monthKey === monthKey);
             if (monthDates.length === 0) return;
@@ -1175,7 +1197,7 @@
                          class="min-h-[96px] sm:min-h-[115px] p-1 sm:p-1.5 cursor-pointer transition flex flex-col justify-start ${selectedRing}">
                         <div class="flex items-center justify-between px-0.5">
                             <span class="text-xs sm:text-sm font-extrabold leading-none ${dayNumColor}">${meta.day}</span>
-                            ${meta.iso === '2026-12-02' ? '<span class="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-[#1E3A8A]" title="Bugün"></span>' : ''}
+                            ${meta.iso === today ? '<span class="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-[#1E3A8A]" title="Bugün"></span>' : ''}
                         </div>
                         ${cellInner}
                     </div>
@@ -1737,43 +1759,87 @@
             }
         }
 
-        function exportToCSV() {
-            const sep = ';';
-            const dateIndices = getFilteredDateIndices();
-            const personIndices = getFilteredPersonnelIndices();
-            const lines = [];
+        function buildScheduleWorkbook() {
+            const workbook = new ExcelJS.Workbook();
+            const monthGroups = new Map();
+            const fills = {
+                X: 'DBEAFE', '/': 'FEF3C7', T: 'FEE2E2', '/T': 'FEE2E2',
+                S: 'E0E7FF', '/S': 'E0E7FF', '': 'F1F5F9'
+            };
+            const fill = rgb => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + rgb } });
 
-            const headerRow = ['Sıra No', 'Kaptan / Personel Adı', ...dateIndices.map(i => `${dateMetaCache[i].fullTrDate} (${dateMetaCache[i].dayShort})`)];
-            lines.push(headerRow.join(sep));
-
-            personIndices.forEach(pIdx => {
-                const rowCells = [pIdx + 1, appState.personnel[pIdx], ...dateIndices.map(i => appState.matrix[pIdx][i] || '')];
-                lines.push(rowCells.join(sep));
+            dateMetaCache.forEach(date => {
+                if (!monthGroups.has(date.monthLabel)) monthGroups.set(date.monthLabel, []);
+                monthGroups.get(date.monthLabel).push(date);
             });
 
-            const footerRow = ['', 'Günlük Aktif Nöbetçi'];
-            dateIndices.forEach(dIdx => {
-                let count = 0;
-                personIndices.forEach(pIdx => {
-                    if ((appState.matrix[pIdx][dIdx] || '').trim() !== '') count++;
+            function addScheduleSheet(name, dates) {
+                const sheet = workbook.addWorksheet(name, {
+                    views: [{ state: 'frozen', xSplit: 1, ySplit: 2, topLeftCell: 'B3' }]
                 });
-                footerRow.push(count);
-            });
-            lines.push(footerRow.join(sep));
+                sheet.columns = [{ width: 23 }, ...dates.map(() => ({ width: 6 }))];
+                const monthRow = sheet.addRow(['Dönem', ...dates.map(date => date.day === 1 ? date.monthLabel : '')]);
+                const dateRow = sheet.addRow(['Kaptan', ...dates.map(date => date.shortDate + '\n' + date.dayShort)]);
+                monthRow.height = 19;
+                dateRow.height = 32;
+                dates.forEach((date, index) => {
+                    if (date.day === 1) sheet.mergeCells(1, index + 2, 1, index + 1 + monthGroups.get(date.monthLabel).length);
+                });
+                monthRow.eachCell(cell => {
+                    cell.fill = fill('0F172A');
+                    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+                });
+                dateRow.eachCell((cell, column) => {
+                    cell.fill = fill(dates[column - 2]?.isWeekend ? '881337' : '1E3A8A');
+                    cell.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+                    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+                });
+                appState.personnel.forEach((name, personIndex) => {
+                    const row = sheet.addRow([name, ...dates.map(date => appState.matrix[personIndex][date.index] || '–')]);
+                    row.height = 22;
+                    row.eachCell((cell, column) => {
+                        cell.font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+                        cell.fill = fill(column === 1 ? 'E2E8F0' : (fills[cell.value] ?? fills['']));
+                        cell.alignment = { horizontal: column === 1 ? 'left' : 'center', vertical: 'middle' };
+                    });
+                });
+                const legend = sheet.addRow(['Vardiya kodları', 'X: Tam gün · /: Yarım gün · T, /T: Resmî tatil · S, /S: Staj · –: İzin']);
+                sheet.mergeCells(legend.number, 2, legend.number, 14);
+                legend.getCell(2).alignment = { wrapText: true, vertical: 'middle' };
+                legend.height = 30;
+            }
 
-            const csvContent = '\uFEFF' + lines.join('\r\n');
-            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-            const url = URL.createObjectURL(blob);
+            addScheduleSheet('Yıllık Takvim', dateMetaCache);
+            monthGroups.forEach((dates, month) => addScheduleSheet(month, dates));
+            return workbook;
+        }
 
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `PIBM_2026-2027_Kaptan_Vardiya_${appState.selectedMonth}.csv`;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-
-            showToast('Filtrelenmiş çizelge Excel (CSV) olarak indirildi.');
+        async function exportToExcel() {
+            const button = document.getElementById('excelExportBtn');
+            button.disabled = true;
+            try {
+                if (typeof ExcelJS === 'undefined') {
+                    showToast('Excel bileşeni yüklenemedi. Bağlantınızı kontrol edip sayfayı yenileyin.', 'error');
+                    return;
+                }
+                const bytes = await buildScheduleWorkbook().xlsx.writeBuffer();
+                const url = URL.createObjectURL(new Blob([bytes], {
+                    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                }));
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = 'PIBM_2026-2027_Yillik_Vardiya_Takvimi.xlsx';
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 30000);
+                showToast('Tüm kaptanların yıllık vardiya takvimi indirildi.');
+            } catch (error) {
+                console.warn('Excel hazırlama hatası:', error);
+                showToast('Excel dosyası hazırlanamadı.', 'error');
+            } finally {
+                button.disabled = false;
+            }
         }
 
         function openResetModal() {
